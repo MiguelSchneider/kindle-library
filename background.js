@@ -100,13 +100,26 @@ async function handleSyncComplete({ books: scrapedBooks, syncDate }) {
   // Merge by rawTitle — the only stable, browser-agnostic key.
   // Scraped version always wins (fresh from Amazon); books not in this
   // scrape (e.g. deleted from Kindle) are preserved from existing.
-  const finalByRawTitle = new Map(existing.map(b => [b.rawTitle, b]));
+  //
+  // Order matters: the library sorts "by date" using array position, because
+  // Amazon returns newest-first. So the scraped list goes first, in Amazon's
+  // order, and leftovers from previous syncs are appended after it.
+  const existingByRawTitle = new Map(existing.map(b => [b.rawTitle, b]));
   let added = 0;
+  const finalBooks = [];
+  const seen = new Set();
   for (const b of scrapedBooks) {
-    if (!finalByRawTitle.has(b.rawTitle)) added++;
-    finalByRawTitle.set(b.rawTitle, b);
+    if (seen.has(b.rawTitle)) continue;
+    seen.add(b.rawTitle);
+    if (!existingByRawTitle.has(b.rawTitle)) added++;
+    finalBooks.push(b);
   }
-  const finalBooks = [...finalByRawTitle.values()];
+  for (const b of existing) {
+    if (!seen.has(b.rawTitle)) {
+      seen.add(b.rawTitle);
+      finalBooks.push(b);
+    }
+  }
 
   await chrome.storage.local.set({
     'kindle-books': finalBooks,

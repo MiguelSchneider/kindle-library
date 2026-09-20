@@ -132,8 +132,12 @@ function getFilteredBooks() {
   const mult = dir === 'asc' ? 1 : -1;
   filtered.sort((a, b) => {
     if (key === 'date') {
-      // Amazon scrapes books in dateDsc order: _idx 0 = most recently uploaded.
-      // Use position directly — no date parsing needed.
+      // Prefer the parsed ISO date when both books have one. Fall back to
+      // storage position: Amazon returns newest-first and background.js keeps
+      // the freshly scraped list at the front, so _idx 0 = most recent.
+      if (a.date && b.date && a.date !== b.date) {
+        return mult * a.date.localeCompare(b.date);
+      }
       return dir === 'desc' ? a._idx - b._idx : b._idx - a._idx;
     }
     if (key === 'title') return mult * a.title.localeCompare(b.title, 'es');
@@ -202,6 +206,13 @@ function createCard(book) {
 let coverQueue = [];
 let coverFetching = false;
 let coverObserver = null;
+let coverQuotaExhausted = false; // set when Google reports the daily quota is gone
+let coverConsecutive429 = 0;
+const COVER_MAX_CONSECUTIVE_429 = 3;
+
+// Optional API key from config.js (gitignored). Anonymous Books API requests
+// now have a daily quota of 0, so without a key covers never load.
+const GOOGLE_BOOKS_API_KEY = (window.KINDLE_CONFIG && window.KINDLE_CONFIG.googleBooksApiKey) || '';
 
 function initCoverObserver() {
   if (coverObserver) coverObserver.disconnect();
@@ -216,7 +227,7 @@ function initCoverObserver() {
 }
 
 function scheduleCoverForCard(card) {
-  if (card.dataset.coverQueued) return;
+  if (card.dataset.coverQueued || coverQuotaExhausted) return;
   const bookId = card.dataset.id;
   const book = books.find(b => String(b.id) === String(bookId));
   if (!book) return;
@@ -246,15 +257,28 @@ async function processCoverQueue() {
     if (coverCache[cacheKey]) { insertCoverImg(card, coverCache[cacheKey]); continue; }
     try {
       const q = encodeURIComponent(book.title + ' ' + book.author);
-      const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${q}&maxResults=1`);
+      const keyParam = GOOGLE_BOOKS_API_KEY ? `&key=${encodeURIComponent(GOOGLE_BOOKS_API_KEY)}` : '';
+      const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${q}&maxResults=1${keyParam}`);
 
       if (r.status === 429 || r.status === 403) {
-        // Rate limited — put back at front of queue and wait before retrying
+        coverConsecutive429++;
+        const body = await r.json().catch(() => null);
+        const msg = body?.error?.message || '';
+        // A daily-quota error will not clear by waiting a few seconds. Stop the
+        // queue for this session; cards retry on next library open.
+        if (/per day/i.test(msg) || coverConsecutive429 >= COVER_MAX_CONSECUTIVE_429) {
+          coverQuotaExhausted = true;
+          coverQueue = [];
+          console.warn('[Kindle] Google Books quota exhausted; covers paused for this session.' +
+            (GOOGLE_BOOKS_API_KEY ? '' : ' No API key configured — see config.example.js.'), msg);
+          break;
+        }
+        // Transient rate limit — put back at front of queue and wait before retrying
         coverQueue.unshift({ book, card, cacheKey });
-        delete card.dataset.coverQueued;
         await new Promise(r => setTimeout(r, 8000));
         continue;
       }
+      coverConsecutive429 = 0;
 
       if (r.ok) {
         const data = await r.json();
@@ -428,7 +452,7 @@ function openModal(book) {
   document.getElementById('editTitle').value = book.title;
   document.getElementById('editAuthor').value = book.author;
   document.getElementById('editSize').value = book.size;
-  document.getElementById('editDate').value = book.date;
+  document.getElementById('editDate').value = book.date || book.dateRaw || '';
   setToggle(book.read);
   document.getElementById('modal').classList.add('open');
   document.getElementById('editTitle').focus();

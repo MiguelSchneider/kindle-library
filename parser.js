@@ -8,7 +8,10 @@
   const SPANISH_MONTHS = {
     enero: '01', febrero: '02', marzo: '03', abril: '04',
     mayo: '05', junio: '06', julio: '07', agosto: '08',
-    septiembre: '09', octubre: '10', noviembre: '11', diciembre: '12'
+    septiembre: '09', setiembre: '09', octubre: '10', noviembre: '11', diciembre: '12',
+    // abbreviations ("28 mar 2026", "28 de sept. de 2026")
+    ene: '01', feb: '02', mar: '03', abr: '04', may: '05', jun: '06',
+    jul: '07', ago: '08', sep: '09', sept: '09', oct: '10', nov: '11', dic: '12'
   };
 
   // Spanish articles, prepositions, and short connectors that belong to titles, not authors.
@@ -435,30 +438,46 @@
   const ENGLISH_MONTHS = {
     january:'01', february:'02', march:'03', april:'04',
     may:'05', june:'06', july:'07', august:'08',
-    september:'09', october:'10', november:'11', december:'12'
+    september:'09', october:'10', november:'11', december:'12',
+    jan:'01', feb:'02', mar:'03', apr:'04', jun:'06', jul:'07',
+    aug:'08', sep:'09', sept:'09', oct:'10', nov:'11', dec:'12'
   };
+
+  function monthNumber(word) {
+    const w = word.toLowerCase().replace(/\.$/, '');
+    return SPANISH_MONTHS[w] || ENGLISH_MONTHS[w] || null;
+  }
 
   function dateToISO(dateStr) {
     if (!dateStr) return '';
-    const s = dateStr.trim();
+    // Strip a leading label if one slipped through ("Fecha de creación: ...")
+    const s = dateStr.trim().replace(/^[^\d]*?:\s*/, '').trim();
 
-    // Spanish: "28 de marzo de 2026"
-    const esMatch = s.match(/^(\d{1,2})\s+de\s+(\w+)\s+de\s+(\d{4})$/i);
-    if (esMatch) {
-      const month = SPANISH_MONTHS[esMatch[2].toLowerCase()];
-      if (month) return esMatch[3] + '-' + month + '-' + esMatch[1].padStart(2, '0');
+    // Already ISO: "2026-03-28"
+    const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) return isoMatch[1] + '-' + isoMatch[2] + '-' + isoMatch[3];
+
+    // Spanish: "28 de marzo de 2026", "28 mar 2026", "28 de sept. de 2026"
+    // Also covers English "28 March 2026".
+    const dmyMatch = s.match(/^(\d{1,2})\s+(?:de\s+)?([A-Za-záéíóú]+)\.?\s+(?:de\s+)?(\d{4})$/i);
+    if (dmyMatch) {
+      const month = monthNumber(dmyMatch[2]);
+      if (month) return dmyMatch[3] + '-' + month + '-' + dmyMatch[1].padStart(2, '0');
     }
 
-    // English: "March 28, 2026" or "28 March 2026"
-    const enMatch1 = s.match(/^(\w+)\s+(\d{1,2}),?\s+(\d{4})$/i);
-    if (enMatch1) {
-      const month = ENGLISH_MONTHS[enMatch1[1].toLowerCase()];
-      if (month) return enMatch1[3] + '-' + month + '-' + enMatch1[2].padStart(2, '0');
+    // English: "March 28, 2026" / "Mar 28 2026"
+    const mdyMatch = s.match(/^([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$/i);
+    if (mdyMatch) {
+      const month = monthNumber(mdyMatch[1]);
+      if (month) return mdyMatch[3] + '-' + month + '-' + mdyMatch[2].padStart(2, '0');
     }
-    const enMatch2 = s.match(/^(\d{1,2})\s+(\w+)\s+(\d{4})$/i);
-    if (enMatch2) {
-      const month = ENGLISH_MONTHS[enMatch2[2].toLowerCase()];
-      if (month) return enMatch2[3] + '-' + month + '-' + enMatch2[1].padStart(2, '0');
+
+    // Numeric: "28/03/2026" (day first, as on every non-US Amazon store)
+    const numMatch = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
+    if (numMatch) {
+      let d = numMatch[1], m = numMatch[2];
+      if (parseInt(m, 10) > 12) { const t = d; d = m; m = t; } // must be US order
+      return numMatch[3] + '-' + m.padStart(2, '0') + '-' + d.padStart(2, '0');
     }
 
     return '';

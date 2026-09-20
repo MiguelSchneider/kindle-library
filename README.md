@@ -164,6 +164,16 @@ git clone https://github.com/YOUR_USERNAME/kindle-library.git
 # Open chrome://extensions → Developer mode → Load unpacked → select the folder
 ```
 
+### Google Books API key (required for covers)
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com/) and create a project (any name)
+2. **APIs & Services → Library** → search "Books API" → **Enable**
+3. **APIs & Services → Credentials → Create credentials → API key**
+4. Optionally click the key and restrict it to the Books API only
+5. In this folder: `cp config.example.js config.js`, paste the key into `googleBooksApiKey`, and reload the extension
+
+`config.js` is gitignored. Without it the library still works; covers are just skipped.
+
 ### File editing
 
 Edit any `.js`, `.css`, or `.html` file, then click the **↺ reload** button on the extension card in `chrome://extensions`. The library page and popup pick up changes immediately on next open.
@@ -177,7 +187,7 @@ Open `generate-icons.html` in a browser for icon generation utilities. Parser lo
 ## Known limitations
 
 - Requires navigating to the Amazon Kindle content page to sync (cannot fetch in the background without user interaction, by design — avoids needing Amazon credentials)
-- Google Books cover API has a daily quota (~1,000 requests/day without an API key); large libraries may not get all covers on the first open
+- Book covers require a Google Books API key (see below). Anonymous requests to the Books API now have a daily quota of 0. With a key, the free quota is ~1,000 requests/day per project, so large libraries may not get all covers on the first open
 - Goodreads autocomplete API may not find ratings for very obscure books
 - Date parsing supports Spanish (`28 de marzo de 2026`) and English (`March 28, 2026`) Amazon page formats
 

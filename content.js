@@ -8,7 +8,13 @@
   const ENTRY_SELECTOR = '[class*="DigitalEntitySummary-module__container"]';
   const SIZE_RE = /^\d+(\.\d+)?\s*(KB|MB|GB|bytes)$/i;
   // Match Spanish ("Fecha de creación") and English ("Date Added") labels
-  const DATE_PREFIX_RE = /^(?:Fecha de creaci\u00f3n|Date Added)[:\s]*/i;
+  // Amazon has used several labels over time: "Fecha de creaci\u00f3n",
+  // "Fecha de adquisici\u00f3n", "A\u00f1adido el", "Date Added", "Acquired".
+  const DATE_PREFIX_RE = /^(?:Fecha de creaci\u00f3n|Fecha de adquisici\u00f3n|Fecha|A\u00f1adido(?: el)?|Date Added|Date Acquired|Acquired|Added)[:\s]*/i;
+  // Anything date-shaped, used when no label is found:
+  // "28 de marzo de 2026", "28 mar 2026", "March 28, 2026", "28/03/2026", "2026-03-28"
+  const DATE_VALUE_RE = /(\d{1,2}\s+(?:de\s+)?[A-Za-z\u00e1\u00e9\u00ed\u00f3\u00fa]+\.?\s+(?:de\s+)?\d{4}|[A-Za-z]+\s+\d{1,2},?\s+\d{4}|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4}|\d{4}-\d{2}-\d{2})/;
+  let loggedMissingDate = false;
   const PAGE_LOAD_TIMEOUT = 15000;
   const PAGE_LOAD_POLL_MS = 300;
 
@@ -173,6 +179,18 @@
               break;
             }
           }
+        }
+        // No recognised label: take the first line (after the title) that
+        // contains something date-shaped.
+        if (!dateRaw) {
+          for (let i = 1; i < lines.length; i++) {
+            const m = lines[i].match(DATE_VALUE_RE);
+            if (m) { dateRaw = m[1].trim(); break; }
+          }
+        }
+        if (!dateRaw && !loggedMissingDate) {
+          loggedMissingDate = true;
+          console.warn('[Kindle Ext] No date found for an entry. Lines were:', lines);
         }
 
         // Check if read
