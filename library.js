@@ -240,12 +240,16 @@ function scheduleCoverForCard(card) {
 
 function loadCover(book, card) {
   const cacheKey = book.title + '|' + book.author;
-  // Cache hit — show immediately
-  if (coverCache[cacheKey]) { insertCoverImg(card, coverCache[cacheKey]); return; }
+  // Goodreads returns a cover with every match, so it works without an API key.
+  const grImage = goodreadsCache[cacheKey]?.image || '';
+  // Cache hit — show immediately (Goodreads image as fallback if the URL is dead)
+  if (coverCache[cacheKey]) { insertCoverImg(card, coverCache[cacheKey], grImage); return; }
+  if (grImage) { insertCoverImg(card, grImage); return; }
   // Skip known-junk titles
   if (book.title.startsWith('Unknown Book') || book.title.startsWith('annas-arch') || book.title.includes('OWD User Tests')) return;
-  // Defer to IntersectionObserver so only visible cards make API calls
-  if (coverObserver) coverObserver.observe(card);
+  // Google Books is only worth querying with a key (anonymous quota is 0).
+  // Defer to IntersectionObserver so only visible cards make API calls.
+  if (GOOGLE_BOOKS_API_KEY && coverObserver) coverObserver.observe(card);
 }
 
 async function processCoverQueue() {
@@ -301,34 +305,77 @@ async function processCoverQueue() {
   coverFetching = false;
 }
 
-function insertCoverImg(card, url) {
+function insertCoverImg(card, url, fallbackUrl) {
   const cover = card.querySelector('.card-cover');
-  if (!cover) return;
+  if (!cover || cover.querySelector('img')) return; // first source to arrive wins
   const img = document.createElement('img');
   img.className = 'loading';
   img.alt = '';
   img.loading = 'lazy';
   img.onload = () => { img.className = 'loaded'; };
-  img.onerror = () => { img.remove(); };
+  img.onerror = () => {
+    img.remove();
+    if (fallbackUrl && fallbackUrl !== url) insertCoverImg(card, fallbackUrl);
+  };
   img.src = url;
   cover.insertBefore(img, cover.querySelector('.read-badge'));
 }
 
 // ---- GOODREADS ----
+// Cache entry (v2): { v, url, rating, ratingsCount, bookId, grTitle, grAuthor,
+// numPages, image, descShort, details? }. `details` is filled lazily from the
+// book page the first time the book's modal is opened.
+const GR_VERSION = 2;
+const GR_ORIGIN = 'https://www.goodreads.com/';
 let grQueue = [];
 let grFetching = false;
+const grTried = new Set(); // keys already queued this session (render() runs on every keystroke)
+const grDetailsInflight = new Map();
+
+function isGoodreadsUrl(url) {
+  return typeof url === 'string' && url.startsWith(GR_ORIGIN);
+}
+
+// Autocomplete returns a 75px thumbnail ("…/41484859._SY75_.jpg"); the same
+// path with another size token gives a card-sized image.
+function grCoverUrl(imageUrl) {
+  if (typeof imageUrl !== 'string' || !imageUrl.startsWith('https://') || /nophoto/i.test(imageUrl)) return '';
+  return imageUrl.replace(/\._S[XY]\d+_(?=\.\w+$)/, '._SY475_');
+}
+
+// Goodreads descriptions are HTML from an untrusted source: reduce to plain
+// text (keeping line breaks) so it can be shown with textContent.
+function htmlToText(html) {
+  if (!html) return '';
+  const doc = new DOMParser().parseFromString(String(html).replace(/<br\s*\/?>/gi, '\n'), 'text/html');
+  return (doc.body.textContent || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function findCard(book) {
+  return document.querySelector(`.card[data-id="${CSS.escape(String(book.id))}"]`);
+}
+
+function applyGoodreads(book, data) {
+  const card = findCard(book); // look up now: the grid may have re-rendered while queued
+  if (!card) return;
+  insertGoodreads(card, data);
+  if (data.image) insertCoverImg(card, data.image);
+}
 
 function loadGoodreads(book, card) {
   const cacheKey = book.title + '|' + book.author;
-  if (goodreadsCache[cacheKey]) {
-    insertGoodreads(card, goodreadsCache[cacheKey]);
-    return;
+  const cached = goodreadsCache[cacheKey];
+  if (cached) {
+    insertGoodreads(card, cached);
+    // Entries cached before v2 have no cover/description: show the rating now, refresh below
+    if (cached.v === GR_VERSION) return;
   }
-  if (card.dataset.grDone) return;
   if (book.title.startsWith('Unknown Book') || book.title.startsWith('annas-arch') || book.title.includes('OWD User Tests') || book.author === 'Unknown') {
     return;
   }
-  grQueue.push({ book, card, cacheKey });
+  if (grTried.has(cacheKey)) return;
+  grTried.add(cacheKey);
+  grQueue.push({ book, cacheKey });
   processGrQueue();
 }
 
@@ -336,12 +383,10 @@ async function processGrQueue() {
   if (grFetching || grQueue.length === 0) return;
   grFetching = true;
   while (grQueue.length > 0) {
-    const { book, card, cacheKey } = grQueue.shift();
+    const { book, cacheKey } = grQueue.shift();
+    const prev = goodreadsCache[cacheKey];
     // Skip if already fetched while queued
-    if (goodreadsCache[cacheKey]) {
-      if (goodreadsCache[cacheKey] !== 'none') insertGoodreads(card, goodreadsCache[cacheKey]);
-      continue;
-    }
+    if (prev?.v === GR_VERSION) { applyGoodreads(book, prev); continue; }
     try {
       // Use autocomplete JSON API — returns real rating counts (not lazy-loaded HTML)
       // Search by title only: including author suppresses main book in favor of summaries
@@ -350,23 +395,28 @@ async function processGrQueue() {
       const results = await resp.json();
 
       // Pick the result with the most ratings (ignores summaries/study guides)
-      let best = null;
-      let bestCount = 0;
-      for (const item of results) {
-        const count = item.ratingsCount || 0;
-        if (count > bestCount) {
-          bestCount = count;
-          best = {
-            url: 'https://www.goodreads.com' + item.bookUrl,
-            rating: parseFloat(item.avgRating) || 0,
-            ratingsCount: count,
-          };
-        }
+      let item = null;
+      for (const r of results) {
+        if ((r.ratingsCount || 0) > (item?.ratingsCount || 0)) item = r;
       }
+      const rating = item ? parseFloat(item.avgRating) || 0 : 0;
 
-      if (best && best.ratingsCount > 0 && best.rating > 0) {
+      if (item && rating > 0) {
+        const url = 'https://www.goodreads.com' + item.bookUrl;
+        const best = {
+          v: GR_VERSION,
+          url,
+          rating,
+          ratingsCount: item.ratingsCount,
+          bookId: String(item.bookId || ''),
+          grTitle: String(item.bookTitleBare || item.title || ''),
+          grAuthor: String(item.author?.name || ''),
+          numPages: Number(item.numPages) || null,
+          image: grCoverUrl(item.imageUrl),
+          descShort: htmlToText(item.description?.html),
+        };
         goodreadsCache[cacheKey] = best;
-        insertGoodreads(card, best);
+        applyGoodreads(book, best);
         saveGoodreadsCache();
       }
       // Don't cache 'none' — allow retry on next load if not found
@@ -377,6 +427,51 @@ async function processGrQueue() {
     await new Promise(r => setTimeout(r, 800));
   }
   grFetching = false;
+}
+
+// Pull the full description, genres, series, etc. out of the book page's
+// embedded Next.js state (apolloState). Returns null if the page has no book node.
+function extractGrDetails(state, bookId) {
+  const nodes = Object.values(state || {});
+  const isBook = n => n && n.__typename === 'Book' && n.description;
+  const node = nodes.find(n => isBook(n) && String(n.legacyId) === String(bookId)) || nodes.find(isBook);
+  if (!node) return null;
+  const d = node.details || {};
+  const wd = state[node.work?.__ref]?.details || {};
+  const s = (node.bookSeries || [])[0];
+  const seriesTitle = s ? state[s.series?.__ref]?.title : '';
+  const pub = wd.publicationTime ?? d.publicationTime;
+  return {
+    description: htmlToText(node.description),
+    genres: (node.bookGenres || []).map(g => g?.genre?.name).filter(Boolean).slice(0, 8).map(String),
+    series: seriesTitle ? String(seriesTitle) + (s.userPosition ? ' #' + s.userPosition : '') : '',
+    originalTitle: String(wd.originalTitle || ''),
+    year: typeof pub === 'number' ? new Date(pub).getFullYear() : null,
+    publisher: String(d.publisher || ''),
+    language: String(d.language?.name || ''),
+    numPages: Number(d.numPages) || null,
+  };
+}
+
+function fetchGrDetails(cacheKey) {
+  const entry = goodreadsCache[cacheKey];
+  if (!entry || entry.details || !isGoodreadsUrl(entry.url)) return Promise.resolve();
+  if (grDetailsInflight.has(cacheKey)) return grDetailsInflight.get(cacheKey);
+  const p = (async () => {
+    const resp = await fetch(entry.url);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const doc = new DOMParser().parseFromString(await resp.text(), 'text/html');
+    const raw = doc.getElementById('__NEXT_DATA__')?.textContent;
+    const state = raw ? JSON.parse(raw)?.props?.pageProps?.apolloState : null;
+    const details = extractGrDetails(state, entry.bookId);
+    // Only cache a real result, so a degraded page is retried on next open
+    if (details && details.description && goodreadsCache[cacheKey] === entry) {
+      entry.details = details;
+      saveGoodreadsCache();
+    }
+  })().finally(() => grDetailsInflight.delete(cacheKey));
+  grDetailsInflight.set(cacheKey, p);
+  return p;
 }
 
 function insertGoodreads(card, data) {
@@ -394,7 +489,7 @@ function insertGoodreads(card, data) {
 
   const el = document.createElement('a');
   el.className = 'gr-rating';
-  el.href = data.url;
+  if (isGoodreadsUrl(data.url)) el.href = data.url;
   el.target = '_blank';
   el.rel = 'noopener';
   el.title = `${data.rating} avg rating · ${data.ratingsCount.toLocaleString()} ratings on Goodreads`;
@@ -456,6 +551,92 @@ function openModal(book) {
   setToggle(book.read);
   document.getElementById('modal').classList.add('open');
   document.getElementById('editTitle').focus();
+
+  const cacheKey = book.title + '|' + book.author;
+  const entry = goodreadsCache[cacheKey];
+  const needsDetails = !!entry && !entry.details && isGoodreadsUrl(entry.url);
+  renderBookDetails(book, needsDetails);
+  if (needsDetails) {
+    fetchGrDetails(cacheKey)
+      .catch(e => console.warn('[Kindle] Goodreads details failed for', book.title, e))
+      .finally(() => { if (editingBook === book) renderBookDetails(book, false); });
+  }
+}
+
+// Read-only Goodreads panel at the top of the modal. Everything is inserted
+// with textContent: both the Kindle filename and Goodreads data are untrusted.
+function renderBookDetails(book, loading) {
+  const box = document.getElementById('bookDetails');
+  box.textContent = '';
+  const cacheKey = book.title + '|' + book.author;
+  const gr = goodreadsCache[cacheKey];
+  const coverUrl = coverCache[cacheKey] || gr?.image || '';
+  box.hidden = !gr && !coverUrl;
+  if (box.hidden) return;
+
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+
+  const head = el('div', 'bd-head');
+  if (coverUrl) {
+    const img = el('img', 'bd-cover');
+    img.alt = '';
+    img.onerror = () => {
+      if (gr?.image && img.src !== gr.image) img.src = gr.image; else img.remove();
+    };
+    img.src = coverUrl;
+    head.appendChild(img);
+  }
+  const main = el('div', 'bd-main');
+  head.appendChild(main);
+  box.appendChild(head);
+  if (!gr) return;
+
+  const d = gr.details || {};
+  main.appendChild(el('div', 'bd-title', gr.grTitle || book.title));
+  if (gr.grAuthor) main.appendChild(el('div', 'bd-author', gr.grAuthor));
+  if (d.series) main.appendChild(el('div', 'bd-series', d.series));
+
+  const rating = el('div', 'bd-rating');
+  const stars = el('span', 'gr-stars');
+  stars.innerHTML = renderStars(gr.rating); // static markup built from a number
+  rating.appendChild(stars);
+  rating.appendChild(el('span', 'gr-num', Number(gr.rating).toFixed(2)));
+  rating.appendChild(el('span', 'gr-count', `· ${Number(gr.ratingsCount).toLocaleString()} ratings`));
+  main.appendChild(rating);
+
+  const pages = d.numPages || gr.numPages;
+  const facts = [
+    pages ? `${pages} pages` : '',
+    d.year ? `First published ${d.year}` : '',
+    d.language,
+    d.publisher,
+  ].filter(Boolean);
+  if (facts.length) main.appendChild(el('div', 'bd-facts', facts.join(' · ')));
+  if (d.originalTitle && d.originalTitle !== (gr.grTitle || '')) {
+    main.appendChild(el('div', 'bd-facts', `Original title: ${d.originalTitle}`));
+  }
+  if (d.genres?.length) {
+    const chips = el('div', 'bd-genres');
+    d.genres.forEach(g => chips.appendChild(el('span', 'bd-genre', g)));
+    main.appendChild(chips);
+  }
+
+  const desc = d.description || gr.descShort;
+  if (desc) box.appendChild(el('div', 'bd-desc', desc));
+  if (loading) box.appendChild(el('div', 'bd-note', 'Loading full details from Goodreads…'));
+
+  if (isGoodreadsUrl(gr.url)) {
+    const link = el('a', 'bd-link', 'View on Goodreads ↗');
+    link.href = gr.url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    box.appendChild(link);
+  }
 }
 
 function closeModal() {

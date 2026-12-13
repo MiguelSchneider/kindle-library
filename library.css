@@ -387,10 +387,63 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   width: 100%;
-  max-width: 500px;
+  max-width: 600px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   box-shadow: var(--shadow);
   animation: modalIn 0.2s ease;
 }
+/* Goodreads details panel (top of the modal) */
+.book-details {
+  margin-bottom: 20px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+.book-details[hidden] { display: none; }
+.bd-head { display: flex; gap: 16px; align-items: flex-start; }
+.bd-cover {
+  width: 110px;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  background: #12121a;
+}
+.bd-main { min-width: 0; flex: 1; }
+.bd-title { font-size: 17px; font-weight: 600; line-height: 1.3; }
+.bd-author { font-size: 14px; color: var(--text-dim); margin-top: 2px; }
+.bd-series { font-size: 12px; color: var(--accent); margin-top: 4px; }
+.bd-rating { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; }
+.bd-rating .gr-count { color: var(--text-dim); }
+.bd-rating .gr-star { font-size: 14px; }
+.bd-rating .gr-num, .bd-rating .gr-count { font-size: 13px; }
+.bd-facts { font-size: 12px; color: var(--text-dim); margin-top: 6px; }
+.bd-genres { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.bd-genre {
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-glow);
+  color: var(--text);
+}
+.bd-desc {
+  margin-top: 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-line;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+.bd-note { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
+.bd-link {
+  display: inline-block;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--accent);
+  text-decoration: none;
+}
+.bd-link:hover { text-decoration: underline; }
 @keyframes modalIn {
   from { opacity: 0; transform: scale(0.95) translateY(10px); }
   to { opacity: 1; transform: scale(1) translateY(0); }

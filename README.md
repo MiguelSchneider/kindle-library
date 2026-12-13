@@ -9,7 +9,8 @@ A Chrome/Brave extension that turns your **Kindle Personal Documents** library i
 ## Features
 
 - **Auto-sync** — scrapes your full Kindle Personal Documents library directly from Amazon's content management page, paginating through all pages automatically
-- **Book covers** — fetched lazily from the Google Books API as you scroll (throttled to avoid rate limits; cached locally)
+- **Book covers** — taken from the Goodreads match (no API key needed); the Google Books API is an optional extra source when a key is configured
+- **Book details** — click a book to see its Goodreads summary, genres, series, page count, first-publication year and original title
 - **Goodreads ratings** — pulled from Goodreads' autocomplete API; shown as star ratings with review counts
 - **Search** — instant full-text search across titles and authors
 - **Filter** — show All / Read / Unread books
@@ -104,7 +105,7 @@ Amazon page
 | `kindle-books` | Array of scraped book objects |
 | `kindle-edits` | Map of `{ [bookId]: { title?, author?, read? } }` overrides |
 | `kindle-covers` | Map of `{ [title\|author]: imageUrl }` cover URL cache |
-| `kindle-goodreads` | Map of `{ [title\|author]: { rating, ratingsCount, url } }` |
+| `kindle-goodreads` | Map of `{ [title\|author]: { v, rating, ratingsCount, url, bookId, grTitle, grAuthor, numPages, image, descShort, details? } }` |
 | `kindle-sync-date` | ISO timestamp of last successful sync |
 | `kindle-amazon-domain` | Selected Amazon domain (e.g. `"amazon.es"`) |
 
@@ -126,11 +127,13 @@ Kindle Personal Documents filenames come in several formats:
 
 ### Cover loading
 
-Covers are fetched lazily via the **Google Books API** using an `IntersectionObserver` — only cards near the viewport trigger API calls. A 500 ms throttle between requests prevents rate-limiting. Successful URLs are cached permanently; failures are never cached (retried on next library open). On HTTP 429/403, the queue backs off 8 seconds before retrying.
+A card shows the cover image returned with its Goodreads match (the 75 px thumbnail URL rewritten to a larger size). When a Google Books API key is configured, covers are also fetched lazily via the **Google Books API** using an `IntersectionObserver` — only cards near the viewport trigger API calls. A 500 ms throttle between requests prevents rate-limiting. Successful URLs are cached permanently; failures are never cached (retried on next library open). On HTTP 429/403, the queue backs off 8 seconds before retrying.
 
 ### Goodreads ratings
 
-Ratings are fetched via the Goodreads autocomplete JSON API (`/book/auto_complete?format=json&q=TITLE`). The result with the highest `ratingsCount` is chosen (avoids study guides / summaries). Fetches are queued with an 800 ms delay. Results are cached; entries with fewer than 100 ratings are discarded to filter noise.
+Ratings are fetched via the Goodreads autocomplete JSON API (`/book/auto_complete?format=json&q=TITLE`). The result with the highest `ratingsCount` is chosen (avoids study guides / summaries). Fetches are queued with an 800 ms delay. Results are cached; entries with fewer than 100 ratings are discarded to filter noise. The same response supplies the cover image, page count and a truncated description.
+
+Opening a book fetches its Goodreads page once and reads the full description, genres, series, publisher, language and original publication year from the page's embedded `__NEXT_DATA__` state. The result is cached inside the book's `kindle-goodreads` entry (`details`); a page without that data is not cached and is retried on the next open.
 
 ---
 
@@ -142,7 +145,7 @@ Ratings are fetched via the Goodreads autocomplete JSON API (`/book/auto_complet
 | `tabs` | Open Amazon tab, navigate to page 1 before syncing |
 | `activeTab` | Read the current Amazon page |
 | `*://*.amazon.*/hz/mycd/*` | Inject content script on Kindle management pages |
-| `*://*.goodreads.com/*` | Fetch book ratings |
+| `*://*.goodreads.com/*` | Fetch book ratings, covers and details |
 | `*://*.googleapis.com/*` | Fetch book covers from Google Books |
 | `*://books.google.com/*` | Cover image CDN |
 
@@ -164,7 +167,7 @@ git clone https://github.com/YOUR_USERNAME/kindle-library.git
 # Open chrome://extensions → Developer mode → Load unpacked → select the folder
 ```
 
-### Google Books API key (required for covers)
+### Google Books API key (optional)
 
 1. Go to [console.cloud.google.com](https://console.cloud.google.com/) and create a project (any name)
 2. **APIs & Services → Library** → search "Books API" → **Enable**
@@ -172,7 +175,7 @@ git clone https://github.com/YOUR_USERNAME/kindle-library.git
 4. Optionally click the key and restrict it to the Books API only
 5. In this folder: `cp config.example.js config.js`, paste the key into `googleBooksApiKey`, and reload the extension
 
-`config.js` is gitignored. Without it the library still works; covers are just skipped.
+`config.js` is gitignored. Without it the library still works: covers come from Goodreads, and only books Goodreads cannot match stay without one.
 
 ### File editing
 
@@ -187,7 +190,7 @@ Open `generate-icons.html` in a browser for icon generation utilities. Parser lo
 ## Known limitations
 
 - Requires navigating to the Amazon Kindle content page to sync (cannot fetch in the background without user interaction, by design — avoids needing Amazon credentials)
-- Book covers require a Google Books API key (see below). Anonymous requests to the Books API now have a daily quota of 0. With a key, the free quota is ~1,000 requests/day per project, so large libraries may not get all covers on the first open
+- Covers come from Goodreads, so a book Goodreads does not match (or matches wrongly) gets no cover (or the wrong one) unless a Google Books API key is set (see below). Anonymous requests to the Books API have a daily quota of 0. With a key, the free quota is ~1,000 requests/day per project, so large libraries may not get all covers on the first open
 - Goodreads autocomplete API may not find ratings for very obscure books
 - Date parsing supports Spanish (`28 de marzo de 2026`) and English (`March 28, 2026`) Amazon page formats
 
